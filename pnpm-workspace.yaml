@@ -14,5 +14,7 @@ catalog:
 
 onlyBuiltDependencies:
   - "@tailwindcss/oxide"
+  - esbuild
   - msw
+  - sharp
   - workerd
