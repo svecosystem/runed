@@ -41,6 +41,17 @@ Initialize `PersistedState` by providing a unique key and an initial value for t
 </div>
 ```
 
+### Server-side rendering (SSR)
+
+You can instantiate `PersistedState` during SSR. The server has no access to browser storage, so
+`current` returns the provided initial value. When the state is instantiated in the browser, it
+reads the existing value from the configured storage (`localStorage` by default, or
+`sessionStorage`) and uses the initial value if no value has been stored.
+
+For example, `new PersistedState("count", 0)` returns `0` on the server, even if the browser has
+previously stored `5` for that key. The browser reads `5` when it initializes the state. Keep this
+difference in mind when rendering content based on the persisted value.
+
 ### Complex objects
 
 When persisting complex objects, only plain structures are deeply reactive.
