@@ -137,6 +137,33 @@ When disconnected:
 Calling `disconnect()` removes the current value from storage but preserves it in memory. Calling
 `connect()` immediately persists the current in-memory value to storage.
 
+### Validating and migrating stored values
+
+Use `normalize` to check the shape of a decoded value before using it. For example, an earlier
+version of an app might have stored a boolean for dark mode. The current version also supports a
+system preference.
+
+```ts
+type Theme = "dark" | "light" | "system";
+
+const theme = new PersistedState<Theme>("theme", "system", {
+	normalize(value) {
+		if (typeof value === "boolean") return value ? "dark" : "light";
+		if (value === "dark" || value === "light") return value;
+		return "system";
+	}
+});
+```
+
+The callback receives `unknown` after deserialization and before storing assignments or nested
+updates. Return a valid value for every input. For example, the code above converts `false` to
+`"light"` and resets unrecognized values to `"system"`. Handle decoding errors in a custom
+serializer if the raw text might be invalid JSON.
+
+While connected, Runed writes a migrated value back when its serialized form changes. A disconnected
+instance keeps the result in memory until `connect()`. Reads can happen repeatedly, so use a pure
+function that returns the same result when applied again. Avoid mutating the input.
+
 ### Custom Serialization
 
 Provide custom `serialize` and `deserialize` functions to handle complex data types:

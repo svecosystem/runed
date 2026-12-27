@@ -34,6 +34,13 @@ type PersistedStateOptions<T> = {
 	serializer?: Serializer<T>;
 
 	/**
+	 * Validate or migrate deserialized values and normalize writes.
+	 * Return a valid value, including a fallback for unknown input.
+	 * The function should be pure and leave already valid values unchanged.
+	 */
+	normalize?: (value: unknown) => T;
+
+	/**
 	 * Whether to sync with the state changes from other tabs.
 	 *
 	 * @default true
@@ -99,6 +106,7 @@ export class PersistedState<T> {
 	#current: T | undefined;
 	#key: string;
 	#serializer: Serializer<T>;
+	#normalize?: (value: unknown) => T;
 	#storage?: Storage;
 	#subscribe?: VoidFunction;
 	#update: VoidFunction | undefined;
@@ -121,6 +129,7 @@ export class PersistedState<T> {
 		this.#current = initialValue;
 		this.#key = key;
 		this.#serializer = serializer;
+		this.#normalize = options.normalize;
 		this.#connected = connected;
 		this.#window = window;
 		this.#syncTabs = syncTabs;
@@ -144,15 +153,7 @@ export class PersistedState<T> {
 	get current(): T {
 		this.#subscribe?.();
 
-		let root: T | undefined;
-		if (this.#connected) {
-			// when we're connected to storage, we use storage as the source of truth
-			const storageItem = this.#storage?.getItem(this.#key);
-			root = storageItem ? this.#deserialize(storageItem) : this.#current;
-		} else {
-			// when we're not connected to storage, we use the current value in memory
-			root = this.#current;
-		}
+		const root = this.#connected ? this.#read() : this.#current;
 		return proxy(
 			root,
 			root,
@@ -174,9 +175,24 @@ export class PersistedState<T> {
 		this.#update?.();
 	};
 
-	#deserialize(value: string): T | undefined {
+	#read(repair = true): T | undefined {
+		const value = this.#storage?.getItem(this.#key);
+		// Preserve the existing empty-string fallback unless a normalizer
+		// can handle it through a custom serializer.
+		if (value == null || (value === "" && !this.#normalize)) return this.#current;
+		return this.#deserialize(value, repair);
+	}
+
+	#deserialize(value: string, repair = this.#connected): T | undefined {
 		try {
-			return this.#serializer.deserialize(value);
+			const decoded = this.#serializer.deserialize(value);
+			if (!this.#normalize) return decoded;
+
+			const normalized = this.#normalize(decoded);
+			if (repair && !Object.is(decoded, normalized)) {
+				this.#write(normalized, value);
+			}
+			return normalized;
 		} catch (error) {
 			console.error(`Error when parsing "${value}" from persisted store "${this.#key}"`, error);
 			return;
@@ -184,16 +200,25 @@ export class PersistedState<T> {
 	}
 
 	#serialize(value: T | undefined): void {
+		if (this.#normalize) value = this.#normalize(value);
 		if (!this.#connected) {
 			// when we're not connected to storage, we only update the value in memory
 			this.#current = value;
 			return;
 		}
+		this.#write(value);
+	}
 
+	#write(value: T | undefined, original?: string): void {
+		if (value === undefined || !this.#storage) return;
 		try {
-			if (value !== undefined) {
-				this.#storage?.setItem(this.#key, this.#serializer.serialize(value));
+			const serialized = this.#serializer.serialize(value);
+			if (original !== undefined) {
+				// A normalizer may return a fresh object on every read. Avoid
+				// redundant writes and never restore an outdated storage event.
+				if (serialized === original || this.#storage.getItem(this.#key) !== original) return;
 			}
+			this.#storage.setItem(this.#key, serialized);
 		} catch (error) {
 			console.error(
 				`Error when writing value from persisted store "${this.#key}" to ${this.#storage}`,
@@ -245,10 +270,7 @@ export class PersistedState<T> {
 	disconnect(): void {
 		if (!this.#connected) return;
 		// capture current value from storage before removing
-		const storageItem = this.#storage?.getItem(this.#key);
-		if (storageItem) {
-			this.#current = this.#deserialize(storageItem);
-		}
+		this.#current = this.#read(false);
 		this.#connected = false;
 		this.#storage?.removeItem(this.#key);
 		this.#teardownStorageListener();

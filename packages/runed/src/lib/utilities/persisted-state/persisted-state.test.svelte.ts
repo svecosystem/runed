@@ -209,6 +209,128 @@ describe("PersistedState", async () => {
 		});
 	});
 
+	describe("normalize", () => {
+		type Theme = "light" | "dark" | "system";
+		function normalize(value: unknown): Theme {
+			if (typeof value === "boolean") return value ? "dark" : "light";
+			return value === "dark" || value === "light" ? value : "system";
+		}
+
+		testWithEffect("upgrades stored values and persists the replacement once", () => {
+			localStorage.setItem(key, "false");
+			const write = vi.spyOn(Storage.prototype, "setItem");
+			try {
+				const state = new PersistedState<Theme>(key, "system", { normalize });
+				expect(localStorage.getItem(key)).toBe('"light"');
+				expect(state.current).toBe("light");
+				expect(state.current).toBe("light");
+				expect(write).toHaveBeenCalledTimes(1);
+			} finally {
+				write.mockRestore();
+			}
+		});
+
+		testWithEffect("repairs external changes without replaying stale storage events", () => {
+			const state = new PersistedState<Theme>(key, "system", { normalize });
+			const values: Theme[] = [];
+			$effect(() => {
+				values.push(state.current);
+			});
+			flushSync();
+
+			localStorage.setItem(key, "true");
+			flushSync(() => {
+				window.dispatchEvent(new StorageEvent("storage", { key, newValue: "true" }));
+			});
+			expect(values).toEqual(["system", "dark"]);
+			expect(localStorage.getItem(key)).toBe('"dark"');
+
+			localStorage.setItem(key, '"light"');
+			window.dispatchEvent(new StorageEvent("storage", { key, newValue: "true" }));
+			expect(localStorage.getItem(key)).toBe('"light"');
+
+			localStorage.setItem(key, "42");
+			expect(state.current).toBe("system");
+			expect(localStorage.getItem(key)).toBe('"system"');
+		});
+
+		testWithEffect("normalizes assignments and nested mutations before serialization", () => {
+			const state = new PersistedState(
+				key,
+				{ count: 1 },
+				{
+					storage: "session",
+					normalize: (value) => {
+						const count = (value as { count: number }).count;
+						return { count: Math.max(0, Math.floor(count)) };
+					},
+				}
+			);
+			state.current = { count: 3.5 };
+			expect(sessionStorage.getItem(key)).toBe('{"count":3}');
+			state.current.count = -1;
+			expect(sessionStorage.getItem(key)).toBe('{"count":0}');
+			expect(state.current.count).toBe(0);
+			expect(localStorage.getItem(key)).toBeNull();
+		});
+
+		testWithEffect("does not write back a fresh object with identical serialized data", () => {
+			localStorage.setItem(key, '{"count":1}');
+			const write = vi.spyOn(Storage.prototype, "setItem");
+			try {
+				const state = new PersistedState(
+					key,
+					{ count: 0 },
+					{
+						normalize: (value) => ({ ...(value as { count: number }) }),
+					}
+				);
+				expect(state.current.count).toBe(1);
+				expect(write).not.toHaveBeenCalled();
+			} finally {
+				write.mockRestore();
+			}
+		});
+
+		testWithEffect("can migrate an empty string from a custom serializer", () => {
+			const state = new PersistedState<string>(key, "initial", {
+				serializer: { serialize: String, deserialize: (text) => text },
+				normalize: (value) => (value === "" ? "empty" : String(value)),
+			});
+			localStorage.setItem(key, "");
+			expect(state.current).toBe("empty");
+			expect(localStorage.getItem(key)).toBe("empty");
+		});
+
+		testWithEffect("keeps repairs in memory while disconnected", () => {
+			localStorage.setItem(key, "true");
+			const state = new PersistedState<Theme>(key, "system", { normalize, connected: false });
+			expect(state.current).toBe("dark");
+			expect(localStorage.getItem(key)).toBe("true");
+			state.connect();
+			expect(localStorage.getItem(key)).toBe('"dark"');
+			state.disconnect();
+			expect(localStorage.getItem(key)).toBeNull();
+			expect(state.current).toBe("dark");
+		});
+
+		testWithEffect("passes decoded values to the callback and supports null results", () => {
+			sessionStorage.setItem(key, "v1:old");
+			const state = new PersistedState<string | null>(key, null, {
+				storage: "session",
+				serializer: {
+					deserialize: (text) => text.slice(3),
+					serialize: (value) => "v2:" + (value ?? ""),
+				},
+				normalize: (value) => (value === "old" || value === "new" ? "new" : null),
+			});
+			expect(sessionStorage.getItem(key)).toBe("v2:new");
+			state.current = null;
+			expect(state.current).toBeNull();
+			expect(sessionStorage.getItem(key)).toBe("v2:");
+		});
+	});
+
 	describe("syncTabs", () => {
 		testWithEffect("updates persisted value when local storage changes independently", () => {
 			$effect(() => {
