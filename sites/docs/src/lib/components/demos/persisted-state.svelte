@@ -2,7 +2,13 @@
 	import { PersistedState } from "runed";
 	import { Button, DemoContainer } from "@svecodocs/kit";
 
-	const count = new PersistedState("persisted-state-demo-count", 0);
+	const count = new PersistedState("persisted-state-demo-count", 0, {
+		normalize(value) {
+			// Accept older counters stored as numeric strings.
+			const number = typeof value === "string" ? Number(value) : value;
+			return typeof number === "number" && Number.isFinite(number) ? number : 0;
+		},
+	});
 </script>
 
 <DemoContainer class="flex flex-col gap-4">
