@@ -362,3 +362,70 @@ describe("FiniteStateMachine", () => {
 		});
 	});
 });
+
+describe("typed event arguments", () => {
+	type States = "on" | "off";
+	type Events = "turnOn" | "turnOff";
+	type EventMap = { turnOff: [message: string] };
+
+	it("types send and debounce arguments and action parameters", async () => {
+		vi.useRealTimers();
+		const received: string[] = [];
+		const f = new FiniteStateMachine<States, Events, EventMap>("off", {
+			off: {
+				turnOn: "on",
+			},
+			on: {
+				turnOff(message) {
+					received.push(message.toUpperCase());
+					return "off";
+				},
+			},
+		});
+
+		f.send("turnOn");
+		expect(f.current).toBe("on");
+
+		f.send("turnOff", "Hello");
+		expect(received).toEqual(["HELLO"]);
+		expect(f.current).toBe("off");
+
+		f.send("turnOn");
+		await f.debounce(10, "turnOff", "World");
+		expect(received).toEqual(["HELLO", "WORLD"]);
+		expect(f.current).toBe("off");
+
+		// @ts-expect-error turnOff requires a string argument
+		void (() => f.send("turnOff", 1));
+		// @ts-expect-error turnOn takes no arguments
+		void (() => f.send("turnOn", "Hello"));
+		// @ts-expect-error debounce uses the same typed event arguments
+		void (() => f.debounce(10, "turnOff", 1));
+	});
+
+	it("narrows lifecycle metadata arguments by event", () => {
+		const seen: string[] = [];
+		const f = new FiniteStateMachine<States, Events, EventMap>("off", {
+			off: { turnOn: "on" },
+			on: { turnOff: "off" },
+			"*": {
+				_enter(meta) {
+					if (meta.event === "turnOff") {
+						const [message] = meta.args;
+						seen.push(message);
+					} else if (meta.event === "turnOn") {
+						// @ts-expect-error turnOn has no event arguments
+						void meta.args[0];
+					} else {
+						// @ts-expect-error initial metadata has no event arguments
+						void meta.args[0];
+					}
+				},
+			},
+		});
+
+		f.send("turnOn");
+		f.send("turnOff", "done");
+		expect(seen).toEqual(["done"]);
+	});
+});
