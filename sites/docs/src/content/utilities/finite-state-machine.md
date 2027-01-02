@@ -144,6 +144,44 @@ The lifecycle methods are invoked with a metadata object containing some useful 
 The `_enter` handler for the initial state is called upon creation of the FSM. It is invoked with
 both the `from` and `event` fields set to `null`.
 
+### Typed event arguments
+
+By default, event arguments are typed as `unknown[]`. Pass an event map as the third type argument
+to type each event's arguments for `send`, `debounce`, action handlers and lifecycle metadata:
+
+```ts
+import { FiniteStateMachine } from "runed";
+type MyStates = "on" | "off";
+type MyEvents = "turnOn" | "turnOff";
+type MyEventMap = { turnOff: [message: string] };
+
+const f = new FiniteStateMachine<MyStates, MyEvents, MyEventMap>("off", {
+	off: {
+		turnOn: "on",
+		_enter: (meta) => {
+			if (meta.event === "turnOff") {
+				const [message] = meta.args; // string
+				console.log(message);
+			}
+		}
+	},
+	on: {
+		turnOff(message) {
+			console.log(message.toUpperCase());
+			return "off";
+		}
+	}
+});
+
+f.send("turnOn");
+f.send("turnOff", "Hello");
+// @ts-expect-error turnOn takes no arguments
+f.send("turnOn", "Hello");
+```
+
+Events omitted from the event map take no arguments. Existing two-argument usages continue to accept
+`unknown[]` arguments.
+
 ### Wildcard handlers
 
 There is one special state used as a fallback: `*`. If you have the fallback state, and you attempt

@@ -1,17 +1,39 @@
-export type FSMLifecycleFn<StatesT extends string, EventsT extends string> = (
-	meta: LifecycleFnMeta<StatesT, EventsT>
-) => void;
+export type EventArgsMap<EventsT extends string> = Partial<Record<EventsT, unknown[]>>;
 
-export type LifecycleFnMeta<StatesT extends string, EventsT extends string> = {
-	from: StatesT | null;
-	to: StatesT;
-	event: EventsT | null;
-	args: unknown;
-};
+type ArgsOf<T> = T extends unknown[] ? T : [];
 
-export function isLifecycleFnMeta<StatesT extends string, EventsT extends string>(
-	meta: unknown
-): meta is LifecycleFnMeta<StatesT, EventsT> {
+export type EventArgs<
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT>,
+	E extends EventsT,
+> = E extends keyof EventMapT ? ArgsOf<EventMapT[E]> : [];
+
+export type LifecycleFnMeta<
+	StatesT extends string,
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT> = Record<EventsT, unknown[]>,
+> =
+	| { from: null; to: StatesT; event: null; args: [] }
+	| {
+			[E in EventsT]: {
+				from: StatesT;
+				to: StatesT;
+				event: E;
+				args: EventArgs<EventsT, EventMapT, E>;
+			};
+	  }[EventsT];
+
+export type FSMLifecycleFn<
+	StatesT extends string,
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT> = Record<EventsT, unknown[]>,
+> = (meta: LifecycleFnMeta<StatesT, EventsT, EventMapT>) => void;
+
+export function isLifecycleFnMeta<
+	StatesT extends string,
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT> = Record<EventsT, unknown[]>,
+>(meta: unknown): meta is LifecycleFnMeta<StatesT, EventsT, EventMapT> {
 	return (
 		!!meta &&
 		typeof meta === "object" &&
@@ -26,19 +48,29 @@ export type FSMLifecycle = "_enter" | "_exit";
 
 // Actions are either a StateT (string)
 // or a function that optionally returns a StateT
-export type ActionFn<StatesT> = (...args: unknown[]) => StatesT | void;
-export type Action<StatesT> = StatesT | ActionFn<StatesT>;
+export type ActionFn<StatesT, Args extends unknown[] = unknown[]> = (
+	...args: Args
+) => StatesT | void;
+export type Action<StatesT, Args extends unknown[] = unknown[]> = StatesT | ActionFn<StatesT, Args>;
 
 // State handlers are objects that map events to actions
 // or lifecycle functions to handlers
-export type StateHandler<StatesT extends string, EventsT extends string> = {
-	[e in EventsT]?: Action<StatesT>;
+export type StateHandler<
+	StatesT extends string,
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT> = Record<EventsT, unknown[]>,
+> = {
+	[E in EventsT]?: Action<StatesT, EventArgs<EventsT, EventMapT, E>>;
 } & {
-	[k in FSMLifecycle]?: FSMLifecycleFn<StatesT, EventsT>;
+	[k in FSMLifecycle]?: FSMLifecycleFn<StatesT, EventsT, EventMapT>;
 };
 
-export type Transition<StatesT extends string, EventsT extends string> = {
-	[s in StatesT]: StateHandler<StatesT, EventsT>;
+export type Transition<
+	StatesT extends string,
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT> = Record<EventsT, unknown[]>,
+> = {
+	[s in StatesT]: StateHandler<StatesT, EventsT, EventMapT>;
 } & {
 	// '*' is a special fallback handler state.
 	// If no handler is found on the current state and the '*' state exists,
@@ -46,7 +78,7 @@ export type Transition<StatesT extends string, EventsT extends string> = {
 	// We can't put the '*' in the same object, has to be an intersection or
 	// the typescript compiler will complain about mapped types not being
 	// able to declare properties or methods
-	"*"?: StateHandler<StatesT, EventsT>;
+	"*"?: StateHandler<StatesT, EventsT, EventMapT>;
 };
 
 /**
@@ -54,12 +86,16 @@ export type Transition<StatesT extends string, EventsT extends string> = {
  *
  * @see {@link https://runed.dev/docs/utilities/finite-state-machine}
  */
-export class FiniteStateMachine<StatesT extends string, EventsT extends string> {
+export class FiniteStateMachine<
+	StatesT extends string,
+	EventsT extends string,
+	EventMapT extends EventArgsMap<EventsT> = Record<EventsT, unknown[]>,
+> {
 	#current: StatesT = $state()!;
-	readonly states: Transition<StatesT, EventsT>;
+	readonly states: Transition<StatesT, EventsT, EventMapT>;
 	#timeout: Partial<Record<EventsT, NodeJS.Timeout>> = {};
 
-	constructor(initial: StatesT, states: Transition<StatesT, EventsT>) {
+	constructor(initial: StatesT, states: Transition<StatesT, EventsT, EventMapT>) {
 		this.#current = initial;
 		this.states = states;
 
@@ -81,8 +117,8 @@ export class FiniteStateMachine<StatesT extends string, EventsT extends string> 
 		const action = this.states[this.#current]?.[event] ?? this.states["*"]?.[event];
 		if (action instanceof Function) {
 			if (event === "_enter" || event === "_exit") {
-				if (isLifecycleFnMeta<StatesT, EventsT>(args[0])) {
-					(action as FSMLifecycleFn<StatesT, EventsT>)(args[0]);
+				if (isLifecycleFnMeta<StatesT, EventsT, EventMapT>(args[0])) {
+					(action as FSMLifecycleFn<StatesT, EventsT, EventMapT>)(args[0]);
 				} else {
 					console.warn("Invalid metadata passed to lifecycle function of the FSM.");
 				}
@@ -97,7 +133,7 @@ export class FiniteStateMachine<StatesT extends string, EventsT extends string> 
 	}
 
 	/** Triggers a new event and returns the new state. */
-	send(event: EventsT, ...args: unknown[]): StatesT {
+	send<E extends EventsT>(event: E, ...args: EventArgs<EventsT, EventMapT, E>): StatesT {
 		const newState = this.#dispatch(event, ...args);
 		if (newState && newState !== this.#current) {
 			this.#transition(newState as StatesT, event, args);
@@ -106,7 +142,11 @@ export class FiniteStateMachine<StatesT extends string, EventsT extends string> 
 	}
 
 	/** Debounces the triggering of an event. */
-	async debounce(wait: number = 500, event: EventsT, ...args: unknown[]): Promise<StatesT> {
+	async debounce<E extends EventsT>(
+		wait: number = 500,
+		event: E,
+		...args: EventArgs<EventsT, EventMapT, E>
+	): Promise<StatesT> {
 		if (this.#timeout[event]) {
 			clearTimeout(this.#timeout[event]);
 		}
